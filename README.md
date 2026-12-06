@@ -2,8 +2,8 @@
 
 _A modern, rewritten, and enhanced version of the original [Simple485](https://github.com/rzeman9/Simple485) and [pySimple485](https://github.com/rzeman9/pySimple485) libraries._
 
-[License: GPL-3.0](https://opensource.org/licenses/MIT)
-Python
+[![License: GPL-3.0](https://img.shields.io/badge/License-GNU%20GPLv3-green.svg)](https://www.gnu.org/licenses/gpl-3.0)
+![Python](https://img.shields.io/badge/python-3.11%2B-blue.svg)
 
 A modern, robust, and easy-to-use Python library for Master-Slave communication over an RS485 serial bus.
 
@@ -37,22 +37,33 @@ This project uses `uv` for fast, modern package management.
 
 1. **Clone the repository:**
 
-```bash
- git clone https://github.com/your-username/simple-485-remastered.git
- cd simple-485-remastered
-```
+   ```bash
+   git clone https://github.com/Me-Phew/simple485-remastered.git
+   cd simple485-remastered
+   ```
 
-1. **Install `uv`:**
+2. **Install `uv`:**
    If you don't have `uv` installed, you can get it via `pip`:
-2. **Create and activate a virtual environment:**
 
-```bash
- uv venv
- source .venv/bin/activate
-```
+   ```bash
+   pip install uv
+   ```
 
-_(On Windows, use `.venv\Scripts\activate`)_ 4. **Sync dependencies:**
-This command reads the `uv.lock` or `requirements.lock` file and installs the exact versions of all dependencies into your virtual environment.
+3. **Create and activate a virtual environment:**
+
+   ```bash
+   uv venv
+   source .venv/bin/activate
+   ```
+
+   _(On Windows, use `.venv\Scripts\activate`)_
+
+4. **Sync dependencies:**
+   This command reads the `uv.lock` file and installs the exact versions of all dependencies into your virtual environment.
+
+   ```bash
+   uv sync
+   ```
 
 > **Note on Raspberry Pi (or other GPIO-capable systems):** For use with GPIO control, ensure `lgpio` is included in your project's dependencies before the lock file is generated.
 
@@ -61,8 +72,8 @@ This command reads the `uv.lock` or `requirements.lock` file and installs the ex
 The library is built on a few key ideas:
 
 - **Master/Slave Roles:** The **Master** is the only node that can initiate a conversation. It sends a `Request` to a specific **Slave**. The Slave listens for requests, processes them, and sends back a `Response`.
-- `**ThreadedMaster` (Recommended Approach):\*\* This is the easiest way to use the library. You instantiate it, start its `run_loop()` in a background thread, and then your main application thread can make simple, blocking calls to communicate with slaves.
-- `**Master` & `Slave` (Advanced Approach):\*\* For more complex applications (e.g., integration into an existing `asyncio` event loop), you can use the base `Master` and `Slave` classes and manage the I/O loop yourself.
+- **`ThreadedMaster` (Recommended Approach):** This is the easiest way to use the library. You instantiate it, start its `run_loop()` in a background thread, and then your main application thread can make simple, blocking calls to communicate with slaves.
+- **`Master` & `Slave` (Advanced Approach):** For more complex applications (e.g., integration into an existing `asyncio` event loop), you can use the base `Master` and `Slave` classes and manage the I/O loop yourself.
 
 ## Testing
 
@@ -79,7 +90,7 @@ These are unit and integration tests designed for a hardware-free environment. T
   uv run pytest
   ```
 
-- **Details:** See `[tests/README.md](./tests/README.md)` for more information on the test design and philosophy.
+- **Details:** See [`tests/README.md`](./tests/README.md) for more information on the test design and philosophy.
 
 ### Manual Hardware Tests (`/test_scripts`)
 
@@ -89,17 +100,17 @@ These scripts are designed to test the library's performance and robustness on r
   1. Edit the serial port names (e.g., `"COM9"`) inside the chosen master and slave scripts.
   2. On the slave device, start the slave script.
   3. On the master device, start the master script.
-- **Details:** See `[test_scripts/README.md](./test_scripts/README.md)` for a breakdown of the available hardware tests.
+- **Details:** See [`test_scripts/README.md`](./test_scripts/README.md) for a breakdown of the available hardware tests.
 
 ## API at a Glance
 
 The library's public API is focused on a few key components:
 
-- `**ThreadedMaster`\*\*: The recommended, thread-safe, synchronous Master class for most applications.
-- `**Slave**`: The abstract base class for creating all slave devices. You must subclass it and implement `_handle_unicast_message`.
-- `**Master**`: The advanced, non-threaded base class for custom Master implementations (e.g., for `asyncio` integration).
-- `**Response**`: A simple data object that summarizes the result of a request, including success status, payload, and timing.
-- `**RequestException**`: The primary exception to catch for handling failed requests, such as timeouts or invalid responses.
+- **`ThreadedMaster`**: The recommended, thread-safe, synchronous Master class for most applications.
+- **`Slave`**: The abstract base class for creating all slave devices. You must subclass it and implement `_handle_unicast_message`.
+- **`Master`**: The advanced, non-threaded base class for custom Master implementations (e.g., for `asyncio` integration).
+- **`Response`**: A simple data object that summarizes the result of a request, including success status, payload, and timing.
+- **`RequestException`**: The primary exception to catch for handling failed requests, such as timeouts or invalid responses.
 
 ## Contributing
 
