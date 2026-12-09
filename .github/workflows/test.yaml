@@ -22,5 +22,13 @@ jobs:
         uses: astral-sh/setup-uv@v10.1.0
       - name: Install dependencies
         run: uv sync --group dev
+      - name: Lint
+        run: |
+          uv run --frozen ruff check .
+          uv run --frozen ruff format --check .
+      # The tests are left out of the typecheck, as in room-controller.
+      # core.py stays excluded by [tool.ty.src] in pyproject.toml.
+      - name: Typecheck
+        run: uv run --frozen ty check src/simple485_remastered
       - name: Test
         run: uv run pytest
