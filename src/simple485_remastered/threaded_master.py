@@ -190,9 +190,7 @@ class ThreadedMaster(Master):
 
             effective_timeout_ms = timeout_ms if timeout_ms is not None else self._request_timeout_ms
             effective_max_retries = max_retries if max_retries is not None else self._max_request_retries
-            self._send_request(
-                address, payload, timeout=effective_timeout_ms, max_retries=effective_max_retries
-            )
+            self._send_request(address, payload, timeout=effective_timeout_ms, max_retries=effective_max_retries)
             self._logger.info(f"Sent request to address {address}, waiting for response...")
 
             # Calculate a generous maximum wait time for the event

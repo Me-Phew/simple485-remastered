@@ -46,11 +46,13 @@ repos:
     rev: v0.15.0
 
   - hooks:
-      - entry: uvx ty check
+      # The ty pinned in uv.lock, on the whole package, as CI runs it.
+      - entry: uv run --frozen ty check src/simple485_remastered
         files: ^src/simple485_remastered/.*\.py$
         id: typecheck
         language: system
         name: Typecheck
+        pass_filenames: false
         types:
           - python
     repo: local
