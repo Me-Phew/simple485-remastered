@@ -124,6 +124,8 @@ class ThreadedMaster(Master):
         """Stops the threaded master instance gracefully.
 
         Signals the thread to terminate and waits for it to shut down cleanly.
+        The communications thread closes the bus itself when its loop ends. The
+        bus is closed here only if that thread does not exit in time.
         """
         if not self._is_running or self._communications_thread is None:
             return
@@ -134,16 +136,15 @@ class ThreadedMaster(Master):
         # Unblock any waiting request thread to allow it to exit if we're stopping while a request is in-flight
         self._response_event.set()
 
-        try:
-            self.close()
-        except Exception:
-            self._logger.exception("Error closing serial during stop")
-
         if threading.current_thread() is not self._communications_thread:
             self._communications_thread.join(timeout=5.0)  # Wait for the thread to finish
 
-        if self._communications_thread.is_alive():
-            self._logger.error("Communications thread did not exit cleanly!")
+            if self._communications_thread.is_alive():
+                self._logger.error("Communications thread did not exit cleanly! Closing the bus anyway.")
+                try:
+                    self.close()
+                except Exception:
+                    self._logger.exception("Error closing serial during stop")
 
         self._communications_thread = None
         self._logger.info("Master stopped.")

@@ -1,6 +1,7 @@
 """A low-level RS485 communication library."""
 
 import logging
+import threading
 import time
 
 import serial
@@ -123,6 +124,8 @@ class Simple485Remastered:
         self._output_messages: list[tuple[bytes, int]] = []
 
         self._is_open: bool = False
+        # close() can be called from two threads at once; the GPIO handle may be freed only once.
+        self._close_lock = threading.Lock()
 
         self._logger.debug(f"Initialized {self.__class__.__name__} with address {self._address}")
 
@@ -583,20 +586,23 @@ class Simple485Remastered:
         """Closes the serial port and cleans up GPIO pins.
 
         This method should be called when the bus is no longer needed to ensure
-        that all underlying hardware resources are released properly.
+        that all underlying hardware resources are released properly. It is safe
+        to call from several threads: only the first call releases anything.
         """
-        if not self._is_open:
-            self._logger.warning("Bus is already closed. Ignoring redundant close() call.")
-            return
+        with self._close_lock:
+            if not self._is_open:
+                self._logger.warning("Bus is already closed. Ignoring redundant close() call.")
+                return
 
-        self._logger.info("Closing bus and cleaning up GPIO pins.")
+            self._is_open = False
+            self._logger.info("Closing bus and cleaning up GPIO pins.")
 
-        if self._interface and self._interface.is_open:
-            self._interface.close()
-            self._logger.debug("Serial interface closed.")
+            if self._interface and self._interface.is_open:
+                self._interface.close()
+                self._logger.debug("Serial interface closed.")
 
-        if self._gpio_chip_handle is not None:
-            self._lgpio.gpio_free(self._gpio_chip_handle, self._transmit_mode_pin)
-            self._lgpio.gpiochip_close(self._gpio_chip_handle)
-            self._gpio_chip_handle = None
-            self._logger.debug("GPIO cleaned up.")
+            if self._gpio_chip_handle is not None:
+                self._lgpio.gpio_free(self._gpio_chip_handle, self._transmit_mode_pin)
+                self._lgpio.gpiochip_close(self._gpio_chip_handle)
+                self._gpio_chip_handle = None
+                self._logger.debug("GPIO cleaned up.")
