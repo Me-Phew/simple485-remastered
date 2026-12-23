@@ -37,15 +37,17 @@ class ByteEnum(bytes, Enum):
 
 
 def get_milliseconds() -> int:
-    """Returns the current system time as an integer number of milliseconds.
+    """Returns the time of a clock that only moves forward, in milliseconds.
 
     This provides a high-resolution timestamp suitable for calculating
-    timeouts and round-trip times within the communication protocol.
+    timeouts and round-trip times within the communication protocol. A
+    correction of the system clock does not change it. The start of the clock
+    is arbitrary, so only differences between two timestamps have a meaning.
 
     Returns:
-        int: The current time in milliseconds since the Epoch.
+        int: The current time in milliseconds.
     """
-    return round(time.time() * 1000)
+    return round(time.monotonic() * 1000)
 
 
 def microseconds_to_seconds(microseconds: int | float) -> float:

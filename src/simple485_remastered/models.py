@@ -185,10 +185,32 @@ class Request:
         if not self.retries_left():
             raise RuntimeError("No retries left for this request.")
 
+        # The slave must not get both copies once a busy line clears.
+        self._originating_bus.discard_unsent(self.dst_address, self.transaction_id)
+
         self.retry_count += 1
         self.transaction_id = new_transaction_id
         self.timestamp_sent_ms = get_milliseconds()
         self._originating_bus.send_message(self.dst_address, self.message_payload, self.transaction_id)
+
+
+@dataclass(eq=False)
+class OutgoingMessage:
+    """A packet in the output queue of the bus.
+
+    Attributes:
+        buffer (bytes): The full packet as it goes on the wire
+        dst_address (int): The address of the destination node
+        transaction_id (int): The transaction ID of the message
+        idle_time_ms (int): How long the line must be idle before the packet may go out
+        is_sent (bool): True once the packet has left the port
+    """
+
+    buffer: bytes
+    dst_address: int
+    transaction_id: int
+    idle_time_ms: int
+    is_sent: bool = False
 
 
 @dataclass
