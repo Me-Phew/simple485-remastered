@@ -344,6 +344,17 @@ def test_single_failed_writes_are_repeated(master: ThreadedMaster, wire: Wire) -
     assert master.is_bus_running()
 
 
+def test_short_fault_of_the_port_does_not_end_the_bus(master: ThreadedMaster, wire: Wire) -> None:
+    wire.write_error = serial.SerialException("adapter fault")
+    broadcast = Call(lambda: master.send_priority_broadcast(STOP))
+    time.sleep(0.5)
+    wire.write_error = None
+
+    assert broadcast.outcome() is None
+    assert wire.payloads() == [STOP, STOP, STOP]
+    assert master.is_bus_running()
+
+
 def test_port_that_only_reads_is_a_dead_bus(master: ThreadedMaster, wire: Wire) -> None:
     wire.write_error = serial.SerialTimeoutException("Write timeout")
 
