@@ -46,3 +46,32 @@ class MaxRetriesExceededException(RequestException):
     """
 
     pass
+
+
+class BusUnavailableException(RuntimeError):
+    """Raised when the bus is not running, so nothing can be sent.
+
+    The communications thread has ended, the serial port is closed or the
+    thread is stuck. A request that was in progress when it happened gets this
+    exception too.
+    """
+
+    pass
+
+
+class BroadcastNotSentException(Exception):
+    """Raised when a broadcast could not be put on the bus in time.
+
+    The message has been removed from the output queue and will not be sent later.
+    """
+
+    pass
+
+
+class RequestPreemptedException(Exception):
+    """Raised when a priority broadcast took the place of a request or a broadcast.
+
+    A preempted request may already have reached its slave.
+    """
+
+    pass

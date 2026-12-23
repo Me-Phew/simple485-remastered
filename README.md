@@ -111,6 +111,9 @@ The library's public API is focused on a few key components:
 - **`Master`**: The advanced, non-threaded base class for custom Master implementations (e.g., for `asyncio` integration).
 - **`Response`**: A simple data object that summarizes the result of a request, including success status, payload, and timing.
 - **`RequestException`**: The primary exception to catch for handling failed requests, such as timeouts or invalid responses.
+- **`ThreadedMaster.send_broadcast()`**: Returns after the message has left the port. Raises `BroadcastNotSentException` when the line was not free in time.
+- **`ThreadedMaster.send_priority_broadcast()`**: For an emergency stop. It gives up the active request, empties the output queue, rejects the commands that already wait (`RequestPreemptedException`) and sends the message three times, so the slaves must accept repeated copies.
+- **`ThreadedMaster.is_bus_running()`**: `False` when the communications thread has ended or is stuck, or the port is closed. Sending then raises `BusUnavailableException` at once. The master does not reopen the port: restart the process, or create a new master.
 
 ## Contributing
 
