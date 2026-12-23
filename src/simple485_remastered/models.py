@@ -8,7 +8,7 @@ received message, to an outgoing request and its eventual response.
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from .protocol import BROADCAST_ADDRESS
+from .protocol import BROADCAST_ADDRESS, CRC_START
 from .utils import get_milliseconds
 
 if TYPE_CHECKING:
@@ -32,7 +32,8 @@ class ReceivingMessage:
         src_address (Optional[int]): The source address from the packet
         transaction_id (Optional[int]): The transaction ID from the packet
         length (Optional[int]): The payload length from the packet
-        crc (Optional[int]): The calculated CRC of the packet header and payload
+        crc (int): The calculated CRC of the packet header and payload so far
+        received_crc_high (int): The high byte of the CRC from the packet
         is_first_nibble (bool): A state flag for the 4-to-8 bit decoding process
         incoming (int): A temporary holder for a partially reconstructed byte
         payload_buffer (bytes): The buffer for the decoded payload bytes
@@ -44,7 +45,8 @@ class ReceivingMessage:
     src_address: int | None = None
     transaction_id: int | None = None
     length: int | None = None
-    crc: int | None = None
+    crc: int = CRC_START
+    received_crc_high: int = 0
 
     is_first_nibble: bool = True
     incoming: int = 0
