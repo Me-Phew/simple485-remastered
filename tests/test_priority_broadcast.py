@@ -17,7 +17,8 @@ from src.simple485_remastered import (
     ThreadedMaster,
 )
 from src.simple485_remastered.core import Simple485Remastered
-from src.simple485_remastered.protocol import BROADCAST_ADDRESS, ControlSequence
+from src.simple485_remastered.protocol import BROADCAST_ADDRESS
+from src.simple485_remastered.threaded_master import MAX_FAILED_WRITES
 
 SLAVE_ADDRESS = 5
 STOP = b"\x13"
@@ -269,33 +270,87 @@ def test_a_receiver_left_in_any_state_gets_the_broadcast_by_the_third_copy() -> 
             assert STOP in [message.payload for message in received], length
 
 
-def test_broadcast_is_dropped_when_the_line_never_clears(master: ThreadedMaster, wire: Wire) -> None:
-    noise = threading.Event()
+def _keep_line_busy(wire: Wire) -> threading.Event:
+    """Feeds the port with noise until the returned event is set."""
+    is_quiet = threading.Event()
 
     def make_noise() -> None:
-        while not noise.is_set():
-            wire.incoming += ControlSequence.LF
-            time.sleep(0.002)
+        while not is_quiet.wait(0.001):
+            wire.incoming += b"\xff"
 
     threading.Thread(target=make_noise, daemon=True).start()
+    return is_quiet
+
+
+def test_broadcast_is_dropped_when_the_line_never_clears(master: ThreadedMaster, wire: Wire) -> None:
+    is_quiet = _keep_line_busy(wire)
     time.sleep(0.02)
     try:
         with pytest.raises(BroadcastNotSentException):
             master.send_priority_broadcast(STOP, timeout_ms=100)
     finally:
-        noise.set()
+        is_quiet.set()
 
     time.sleep(0.1)
     assert wire.sent == []
 
 
-def test_failed_write_is_dropped_too(master: ThreadedMaster, wire: Wire) -> None:
-    wire.write_error = serial.SerialTimeoutException("Write timeout")
-    with pytest.raises(BroadcastNotSentException):
-        master.send_broadcast(b"reset", timeout_ms=50)
-    wire.write_error = None
+def test_two_stops_before_the_first_copy_share_one_broadcast(master: ThreadedMaster, wire: Wire) -> None:
+    is_quiet = _keep_line_busy(wire)
+    time.sleep(0.02)
+    first = Call(lambda: master.send_priority_broadcast(STOP))
+    time.sleep(0.02)
+    command = Call(lambda: master.send_broadcast(b"reset"))
+    time.sleep(0.02)
+    second = Call(lambda: master.send_priority_broadcast(STOP))
+    time.sleep(0.02)
+    assert wire.sent == []
+    is_quiet.set()
 
-    time.sleep(0.05)
+    assert first.outcome() is None
+    assert second.outcome() is None
+    assert isinstance(command.outcome(), RequestPreemptedException)
+    assert wire.payloads() == [STOP, STOP, STOP]
+
+
+def test_second_stop_is_sent_after_the_first_ran_out_of_time(master: ThreadedMaster, wire: Wire) -> None:
+    is_quiet = _keep_line_busy(wire)
+    time.sleep(0.02)
+    first = Call(lambda: master.send_priority_broadcast(STOP, timeout_ms=100))
+    time.sleep(0.02)
+    second = Call(lambda: master.send_priority_broadcast(STOP, timeout_ms=1000))
+
+    assert isinstance(first.outcome(), BroadcastNotSentException)
+    is_quiet.set()
+
+    assert second.outcome() is None
+    assert wire.payloads() == [STOP, STOP, STOP]
+
+
+def test_single_failed_writes_are_repeated(master: ThreadedMaster, wire: Wire) -> None:
+    errors = [serial.SerialTimeoutException("Write timeout")] * (MAX_FAILED_WRITES - 1)
+
+    def fail(_packet: bytes) -> None:
+        if errors:
+            wire.sent.pop()
+            raise errors.pop()
+
+    wire.on_write = fail
+    for _ in range(2):
+        master.send_broadcast(b"reset")
+        errors += [serial.SerialTimeoutException("Write timeout")] * (MAX_FAILED_WRITES - 1)
+
+    assert wire.payloads() == [b"reset", b"reset"]
+    assert master.is_bus_running()
+
+
+def test_port_that_only_reads_is_a_dead_bus(master: ThreadedMaster, wire: Wire) -> None:
+    wire.write_error = serial.SerialTimeoutException("Write timeout")
+
+    with pytest.raises(BusUnavailableException):
+        master.send_priority_broadcast(STOP)
+
+    wait_until(lambda: not master.is_bus_running())
     assert wire.sent == []
 
 
