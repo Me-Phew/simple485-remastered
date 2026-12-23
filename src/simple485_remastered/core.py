@@ -3,10 +3,11 @@
 import logging
 import threading
 import time
+from collections.abc import Collection
 
 import serial
 
-from .models import ReceivedMessage, ReceivingMessage
+from .models import OutgoingMessage, ReceivedMessage, ReceivingMessage
 from .protocol import (
     BITS_PER_BYTE,
     BROADCAST_ADDRESS,
@@ -47,8 +48,7 @@ class Simple485Remastered:
             RS485 transceiver to switch between transmit and receive modes.
         _received_messages (List[ReceivedMessage]): A queue for fully parsed
             incoming messages.
-        _output_messages (List[tuple[bytes, int]]): Queued (packet buffer,
-            minimum idle time ms) pairs waiting for transmission.
+        _output_messages (List[OutgoingMessage]): Packets waiting for transmission.
     """
 
     def __init__(
@@ -121,7 +121,7 @@ class Simple485Remastered:
         self._receiving_message: ReceivingMessage | None = None
         self._received_messages: list[ReceivedMessage] = []
         self._next_response_delay_ms: int = LINE_READY_TIME_MS
-        self._output_messages: list[tuple[bytes, int]] = []
+        self._output_messages: list[OutgoingMessage] = []
 
         self._is_open: bool = False
         # close() can be called from two threads at once; the GPIO handle may be freed only once.
@@ -279,6 +279,22 @@ class Simple485Remastered:
     def send_message(self, dst_address: int, payload: bytes, transaction_id: int = 0) -> bool:
         """Constructs a packet and queues it for transmission.
 
+        See `queue_message`, which returns the queued packet instead.
+
+        Returns:
+            bool: True if the message was successfully queued for sending.
+
+        Raises:
+            ValueError: If the payload is empty or exceeds MAX_MESSAGE_LEN.
+        """
+        self.queue_message(dst_address, payload, transaction_id)
+        return True
+
+    def queue_message(
+        self, dst_address: int, payload: bytes, transaction_id: int = 0, *, idle_time_ms: int | None = None
+    ) -> OutgoingMessage:
+        """Constructs a packet and queues it for transmission.
+
         This method does not send the message immediately. It builds the full
         byte packet and adds it to an output queue. The `loop()` method is
         responsible for the actual transmission when the bus is ready.
@@ -288,9 +304,11 @@ class Simple485Remastered:
             payload (bytes): The data payload to send
             transaction_id (int, optional): An ID to correlate requests and
                 responses. Defaults to 0, which means no response is expected.
+            idle_time_ms (int, optional): How long the line must be idle before the
+                packet may go out. By default this depends on the last received message.
 
         Returns:
-            bool: True if the message was successfully queued for sending.
+            OutgoingMessage: The queued packet, whose `is_sent` tells when it has left the port.
 
         Raises:
             ValueError: If the payload is empty or exceeds MAX_MESSAGE_LEN.
@@ -332,10 +350,31 @@ class Simple485Remastered:
         text_buffer += ControlSequence.ETX + bytes([crc]) + ControlSequence.EOT + ControlSequence.LF * 2
 
         self._logger.debug(f"Queuing message, buffer: {text_buffer.hex()}, dest_address: {dst_address}")
-        response_delay_ms = max(LINE_READY_TIME_MS, self._next_response_delay_ms)
-        self._next_response_delay_ms = LINE_READY_TIME_MS
-        self._output_messages.append((text_buffer, response_delay_ms))
-        return True
+        if idle_time_ms is None:
+            idle_time_ms = max(LINE_READY_TIME_MS, self._next_response_delay_ms)
+            self._next_response_delay_ms = LINE_READY_TIME_MS
+
+        message = OutgoingMessage(
+            buffer=text_buffer, dst_address=dst_address, transaction_id=transaction_id, idle_time_ms=idle_time_ms
+        )
+        self._output_messages.append(message)
+        return message
+
+    def discard_unsent(self, dst_address: int, transaction_id: int) -> None:
+        """Removes the packets of one request that are still waiting in the output queue."""
+        self._output_messages = [
+            message
+            for message in self._output_messages
+            if (message.dst_address, message.transaction_id) != (dst_address, transaction_id)
+        ]
+
+    def discard_messages(self, messages: Collection[OutgoingMessage]) -> None:
+        """Removes the given packets from the output queue."""
+        self._output_messages = [message for message in self._output_messages if message not in messages]
+
+    def discard_all_unsent(self) -> None:
+        """Empties the output queue."""
+        self._output_messages = []
 
     def available(self) -> int:
         """Returns the number of fully received messages waiting to be read.
@@ -531,8 +570,9 @@ class Simple485Remastered:
             return False
 
         # Basic collision avoidance: wait for the line to be clear.
-        message_to_send, response_delay_ms = self._output_messages[0]
-        if get_milliseconds() < self._last_bus_activity + response_delay_ms:
+        message = self._output_messages[0]
+        message_to_send = message.buffer
+        if get_milliseconds() < self._last_bus_activity + message.idle_time_ms:
             self._logger.debug("Line not ready for transmission, waiting.")
             return False
 
@@ -579,6 +619,7 @@ class Simple485Remastered:
         # If we reach here, transmission was successful.
         self._last_bus_activity = get_milliseconds()
         self._output_messages.pop(0)
+        message.is_sent = True
         self._logger.info("Message sent successfully, buffer: %s", message_to_send.hex())
         return True
 

@@ -216,6 +216,8 @@ class Master(Node, ABC):
             self._logger.error(f"Request to {self._active_request.dst_address} exceeded max retries. Failing request.")
             failed_request = self._active_request
             self._active_request = None  # Clear the failed request
+            # A request reported as failed must not reach the slave later.
+            self._bus.discard_unsent(failed_request.dst_address, failed_request.transaction_id)
             self._handle_max_retries_exceeded(failed_request)
 
     def pending_request(self) -> bool:
