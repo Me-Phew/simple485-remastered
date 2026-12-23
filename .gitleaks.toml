@@ -1,0 +1,56 @@
+# Rules for .github/workflows/secrets.yaml: everything gitleaks knows, and the short passwords and tokens
+# it cannot recognise by their look. The same file is in every ShareLocked repo; change all of them together.
+#
+# - An example env file leaves a secret field empty.
+# - A fake value says so: it starts with example, test, fake, dummy, replace, your- or local-, such as "test-token".
+#   In a tests folder any value of plain letters and dashes will do.
+# - A false alarm: gitleaks:allow in a comment on that line, with the reason next to it.
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "filled-env-field"
+description = "A password, token or key with a value in an env file or a guide. Leave the field empty."
+path = '''(^|/)([^/]*\.)?env(\.[^/]+)?$|\.md$'''
+regex = '''(?m)^[ \t]*(?:export[ \t]+)?[A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSPHRASE|_PASS|ACCESS_KEY|API_KEY|PRIVATE_KEY|INITIAL_PIN)[A-Z0-9_]*=["']?([^\s"'#]{3,})'''
+secretGroup = 1
+
+[[rules]]
+id = "written-credential"
+description = "A password or token written into a file. Read it from the environment, or start a fake one with test-."
+regex = '''(?i)["']?\b[a-z0-9_.-]*(?:token|password|passphrase|_pass|secret|secret[_-]?key|tablet[_-]?key|pre[_-]?shared[_-]?key)["']?[ \t]*(?::[ \t]*str[ \t]*=[ \t]*Field\(default|:|=>|=)[ \t]*=?[ \t]*["'`]([^"'`\s]{4,})["'`]'''
+secretGroup = 1
+[[rules.allowlists]]
+description = "Plain words in tests"
+condition = "AND"
+paths = ['''(^|/)(tests?|__tests__|test-scripts)/''']
+regexes = ['''^[A-Za-z]+([-_][A-Za-z]+)*$''']
+
+[[rules]]
+id = "yaml-password"
+description = "A password in a YAML file."
+path = '''\.ya?ml$'''
+regex = '''(?im)^[ \t-]*(?:[a-z0-9_-]*(?:password|passphrase|token|secret)|pass):[ \t]+["']?([^\s"'#]{4,})["']?[ \t]*(?:#.*)?$'''
+secretGroup = 1
+[[rules.allowlists]]
+regexes = ['''^(true|false|null|none|write|read|inherit)$''']
+
+[[rules]]
+id = "credential-in-url"
+description = "A login and password inside an address."
+regex = '''(?i)\b[a-z][a-z0-9+.-]*://[^\s/:@"'`<>]+:([^\s/@"'`<>]{3,})@[a-z0-9$\[]'''
+secretGroup = 1
+[[rules.allowlists]]
+description = "A database on the developer's own computer"
+regexTarget = "line"
+regexes = ['''@(localhost|127\.0\.0\.1|db|postgres)[:/]''']
+
+[[allowlists]]
+description = "Values that say they are fake, and references to a variable"
+# Generated from the code, which is scanned itself
+paths = ['''^documentation/js/search/''']
+regexes = [
+  '''(?i)^(example|test|fake|dummy|replace|your[-_]|local[-_]|github_pat_\.\.\.)''',
+  '''[$%<{]''',
+]
