@@ -39,6 +39,9 @@ PRIORITY_BROADCAST_GAP_MS = 30
 #: A communications thread that has not finished a loop for this long (ms) is stuck.
 MAX_LOOP_TIME_MS = 3000
 
+#: After this many failed writes in a row the bus has failed, even if the port can still be read.
+MAX_FAILED_WRITES = 5
+
 #: Extra time (ms) a caller gives the communications thread to report the result.
 _REPORT_TIME_MS = 500
 
@@ -424,6 +427,8 @@ class ThreadedMaster(Master):
                     self._queue_new_broadcasts()
                     self._loop()
                     self._finish_broadcasts()
+                    if self._bus.get_failed_writes() >= MAX_FAILED_WRITES:
+                        raise BusUnavailableException("The port does not accept data.")
                 self._last_loop_ms = get_milliseconds()
                 time.sleep(0.005)  # Prevent busy-waiting
 
@@ -447,7 +452,7 @@ class ThreadedMaster(Master):
                 continue
             try:
                 if broadcast.is_priority:
-                    self._preempt()
+                    waiting_copies = self._preempt(broadcast.payload)
                     broadcast.messages = [
                         self._bus.queue_message(BROADCAST_ADDRESS, broadcast.payload, idle_time_ms=idle_time_ms)
                         for idle_time_ms in (
@@ -455,6 +460,9 @@ class ThreadedMaster(Master):
                             *[PRIORITY_BROADCAST_GAP_MS] * (PRIORITY_BROADCAST_COPIES - 1),
                         )
                     ]
+                    for waiting_copy in waiting_copies:
+                        waiting_copy.messages = broadcast.messages
+                    self._queued_broadcasts = waiting_copies
                 else:
                     broadcast.messages = [self._bus.queue_message(BROADCAST_ADDRESS, broadcast.payload)]
             except ValueError as e:
@@ -462,13 +470,20 @@ class ThreadedMaster(Master):
                 continue
             self._queued_broadcasts.append(broadcast)
 
-    def _preempt(self) -> None:
-        """Gives up everything that waits for the bus, in favour of a priority broadcast."""
+    def _preempt(self, payload: bytes) -> list[_Broadcast]:
+        """Gives up everything that waits for the bus, in favour of a priority broadcast.
+
+        Returns the priority broadcasts with the same payload that have not been sent yet. The new
+        broadcast does their job too, so they are to share its messages and its result.
+        """
         self._bus.discard_all_unsent()
 
+        waiting_copies: list[_Broadcast] = []
         for broadcast in self._queued_broadcasts:
             if any(message.is_sent for message in broadcast.messages):
                 broadcast.finish()
+            elif broadcast.is_priority and broadcast.payload == payload:
+                waiting_copies.append(broadcast)
             else:
                 broadcast.finish(RequestPreemptedException("A priority broadcast took the place of this broadcast."))
         self._queued_broadcasts = []
@@ -477,13 +492,18 @@ class ThreadedMaster(Master):
             self._logger.warning(f"Giving up the request to {self._active_request.dst_address}.")
             self._fail_active_request(RequestPreemptedException("A priority broadcast took the place of the request."))
 
+        return waiting_copies
+
     def _finish_broadcasts(self) -> None:
         """Reports the broadcasts that have left the port, and drops those that are out of time."""
         for broadcast in list(self._queued_broadcasts):
             if not all(message.is_sent for message in broadcast.messages):
                 if get_milliseconds() < broadcast.deadline_ms and not broadcast.is_abandoned:
                     continue
-                self._bus.discard_messages(broadcast.messages)
+                if not any(
+                    other is not broadcast and other.messages is broadcast.messages for other in self._queued_broadcasts
+                ):
+                    self._bus.discard_messages(broadcast.messages)
 
             self._queued_broadcasts.remove(broadcast)
             if any(message.is_sent for message in broadcast.messages):
