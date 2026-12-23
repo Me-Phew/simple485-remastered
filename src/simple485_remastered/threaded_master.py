@@ -3,13 +3,61 @@
 import logging
 import threading
 import time
+from collections.abc import Generator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
 
 import serial
 
 from .core import DEFAULT_TRANSCEIVER_TOGGLE_TIME_S
-from .exceptions import MaxRetriesExceededException
+from .exceptions import (
+    BroadcastNotSentException,
+    BusUnavailableException,
+    MaxRetriesExceededException,
+    RequestPreemptedException,
+)
 from .master import DEFAULT_MAX_RETRIES, DEFAULT_RESPONSE_TIMEOUT_MS, Master
-from .models import ReceivedMessage, Request, Response
+from .models import OutgoingMessage, ReceivedMessage, Request, Response
+from .protocol import BROADCAST_ADDRESS, LINE_READY_TIME_MS
+from .utils import get_milliseconds
+
+#: Default time (ms) for a broadcast to leave the port.
+DEFAULT_BROADCAST_TIMEOUT_MS = 2000
+
+#: Default time (ms) for a priority broadcast to leave the port.
+DEFAULT_PRIORITY_BROADCAST_TIMEOUT_MS = 1500
+
+#: How many times a priority broadcast goes out. Nobody acknowledges a broadcast, and a late answer
+#: to the preempted request can collide with the first copy. The collision can leave the receivers
+#: in the middle of a packet, so that they swallow the second copy too.
+PRIORITY_BROADCAST_COPIES = 3
+
+#: Idle time (ms) between the copies. It is longer than LINE_READY_TIME_MS, so a slave with a late
+#: answer sends it in the gap, and the next copy waits until that answer is over.
+PRIORITY_BROADCAST_GAP_MS = 30
+
+#: A communications thread that has not finished a loop for this long (ms) is stuck.
+MAX_LOOP_TIME_MS = 3000
+
+#: Extra time (ms) a caller gives the communications thread to report the result.
+_REPORT_TIME_MS = 500
+
+
+@dataclass(eq=False)
+class _Broadcast:
+    """A broadcast on its way from the calling thread to the port."""
+
+    payload: bytes
+    deadline_ms: int
+    is_priority: bool
+    messages: list[OutgoingMessage] = field(default_factory=list)
+    done: threading.Event = field(default_factory=threading.Event)
+    error: Exception | None = None
+    is_abandoned: bool = False
+
+    def finish(self, error: Exception | None = None) -> None:
+        self.error = error
+        self.done.set()
 
 
 class ThreadedMaster(Master):
@@ -32,6 +80,11 @@ class ThreadedMaster(Master):
             to the waiting request thread.
         _response_message (Optional[ReceivedMessage]): Stores the response from
             the background thread.
+        _bus_lock (threading.Lock): Held by the background thread for each pass of
+            its loop, and by a request thread while it queues its request.
+        _broadcasts_lock (threading.Lock): Guards the list of new broadcasts and the
+            number of priority broadcasts. Never held during I/O, so a priority
+            broadcast does not wait for anything.
     """
 
     def __init__(
@@ -93,6 +146,15 @@ class ThreadedMaster(Master):
         self._response_message: ReceivedMessage | None = None
         self._elapsed_ms: int | None = None
         self._number_of_retries: int | None = None
+        self._request_error: Exception | None = None
+
+        self._bus_lock = threading.Lock()
+        self._broadcasts_lock = threading.Lock()
+        self._new_broadcasts: list[_Broadcast] = []
+        self._queued_broadcasts: list[_Broadcast] = []
+        self._priority_broadcast_count = 0
+        self._command = threading.local()
+        self._last_loop_ms = 0
 
         self._is_running = False
         self._communications_thread_started_event = threading.Event()
@@ -131,16 +193,15 @@ class ThreadedMaster(Master):
             return
 
         self._logger.info("Stopping master...")
+        # The communications thread releases every waiting caller when its loop ends.
         self._is_running = False
-
-        # Unblock any waiting request thread to allow it to exit if we're stopping while a request is in-flight
-        self._response_event.set()
 
         if threading.current_thread() is not self._communications_thread:
             self._communications_thread.join(timeout=5.0)  # Wait for the thread to finish
 
             if self._communications_thread.is_alive():
                 self._logger.error("Communications thread did not exit cleanly! Closing the bus anyway.")
+                self._release_callers(BusUnavailableException("The master was stopped."))
                 try:
                     self.close()
                 except Exception:
@@ -175,36 +236,44 @@ class ThreadedMaster(Master):
         Raises:
             MaxRetriesExceededException: If `raise_on_response_error` is True, and
                 the request times out after all retries.
-            RuntimeError: If the master is not running,
-                or if an internal state error occurs with the threading event.
+            BusUnavailableException: If the bus is not running, or stops while
+                the request is in progress.
+            RequestPreemptedException: If a priority broadcast took the place of this request.
         """
-        if not self._is_running:
-            raise RuntimeError("The master is not running. Call start() first.")
+        self._require_running_bus()
 
-        with self._request_lock:
-            if not self._is_running:
-                raise RuntimeError("The master was stopped before the request could be sent.")
-
-            # Clear previous response state
-            self._response_event.clear()
-            self._response_message = None
-
+        with self.preemptible_command(), self._request_lock:
             effective_timeout_ms = timeout_ms if timeout_ms is not None else self._request_timeout_ms
             effective_max_retries = max_retries if max_retries is not None else self._max_request_retries
-            self._send_request(address, payload, timeout=effective_timeout_ms, max_retries=effective_max_retries)
+
+            self._acquire_bus()
+            try:
+                with self._broadcasts_lock:
+                    self._require_not_preempted()
+
+                # Clear previous response state
+                self._response_event.clear()
+                self._response_message = None
+                self._request_error = None
+                self._send_request(address, payload, timeout=effective_timeout_ms, max_retries=effective_max_retries)
+            finally:
+                self._bus_lock.release()
             self._logger.info(f"Sent request to address {address}, waiting for response...")
 
             # Calculate a generous maximum wait time for the event
             all_retries_timeout_ms = effective_timeout_ms * (effective_max_retries + 1)
-            max_wait_seconds = (all_retries_timeout_ms / 1000) + 0.5  # Add a small buffer
+            max_wait_seconds = (all_retries_timeout_ms + _REPORT_TIME_MS) / 1000
 
             event_was_set = self._response_event.wait(max_wait_seconds)
 
             # --- Process the result after the event is set or times out ---
 
             if not event_was_set:
-                # This should ideally never happen if the background thread is running
-                raise RuntimeError("Bad internal state: request response event was never set by the background thread.")
+                # The background thread reports every outcome, so it is stuck.
+                raise BusUnavailableException("The communications thread did not report the result of the request.")
+
+            if self._request_error is not None:
+                raise self._request_error
 
             if self._response_message is None:
                 # This indicates a timeout handled by _handle_max_retries_exceeded
@@ -230,6 +299,112 @@ class ThreadedMaster(Master):
                 retry_count=self._number_of_retries,
             )
 
+    def send_broadcast(self, payload: bytes, *, timeout_ms: int = DEFAULT_BROADCAST_TIMEOUT_MS) -> None:
+        """Sends a broadcast and blocks until it has left the port.
+
+        Args:
+            payload (bytes): The data payload to send
+            timeout_ms (int): Time for the broadcast to leave the port
+
+        Raises:
+            BusUnavailableException: If the bus is not running.
+            BroadcastNotSentException: If the line was not free in time.
+            RequestPreemptedException: If a priority broadcast took the place of this one.
+        """
+        with self.preemptible_command():
+            self._broadcast(payload, timeout_ms=timeout_ms, is_priority=False)
+
+    def send_priority_broadcast(
+        self, payload: bytes, *, timeout_ms: int = DEFAULT_PRIORITY_BROADCAST_TIMEOUT_MS
+    ) -> None:
+        """Sends a broadcast ahead of everything else and blocks until it has left the port.
+
+        The active request is given up together with its retries, the output queue is
+        emptied, and commands that already wait for their turn are rejected. All of them
+        get a `RequestPreemptedException`. Commands sent later follow the broadcast.
+
+        The broadcast goes out several times, see `PRIORITY_BROADCAST_COPIES`, so the slaves
+        must accept repeated copies.
+
+        Args:
+            payload (bytes): The data payload to send
+            timeout_ms (int): Time for the broadcast to leave the port
+
+        Raises:
+            BusUnavailableException: If the bus is not running.
+            BroadcastNotSentException: If the line was not free in time.
+        """
+        self._broadcast(payload, timeout_ms=timeout_ms, is_priority=True)
+
+    @contextmanager
+    def preemptible_command(self) -> Generator[None]:
+        """Marks the moment the calling thread received a command.
+
+        A priority broadcast sent after this moment rejects everything the thread sends
+        inside the block. Wrap a wait of your own, such as a lock, that comes before
+        `send_request` or `send_broadcast`. A nested block keeps the outer moment.
+        """
+        if getattr(self._command, "received_at", None) is not None:
+            yield
+            return
+
+        with self._broadcasts_lock:
+            self._command.received_at = self._priority_broadcast_count
+        try:
+            yield
+        finally:
+            self._command.received_at = None
+
+    def is_bus_running(self) -> bool:
+        """Tells whether the communications thread is alive, not stuck, and the port is open."""
+        thread = self._communications_thread
+        return (
+            self._is_running
+            and thread is not None
+            and thread.is_alive()
+            and self.is_open()
+            and get_milliseconds() - self._last_loop_ms <= MAX_LOOP_TIME_MS
+        )
+
+    def _require_running_bus(self) -> None:
+        if not self.is_bus_running():
+            raise BusUnavailableException("The bus is not running.")
+
+    def _require_not_preempted(self) -> None:
+        """Called with `_broadcasts_lock` held."""
+        if self._command.received_at != self._priority_broadcast_count:
+            raise RequestPreemptedException("A priority broadcast was sent while the command was waiting.")
+
+    def _acquire_bus(self) -> None:
+        """Takes `_bus_lock` unless the bus stops in the meantime."""
+        if not self._bus_lock.acquire(timeout=MAX_LOOP_TIME_MS / 1000):
+            raise BusUnavailableException("The communications thread is stuck.")
+        if not self._is_running:
+            self._bus_lock.release()
+            raise BusUnavailableException("The bus stopped before the request could be sent.")
+
+    def _broadcast(self, payload: bytes, *, timeout_ms: int, is_priority: bool) -> None:
+        self._require_running_bus()
+
+        broadcast = _Broadcast(payload, deadline_ms=get_milliseconds() + timeout_ms, is_priority=is_priority)
+        with self._broadcasts_lock:
+            if not self._is_running:
+                raise BusUnavailableException("The bus stopped before the broadcast could be sent.")
+            if is_priority:
+                self._priority_broadcast_count += 1
+            else:
+                self._require_not_preempted()
+            self._new_broadcasts.append(broadcast)
+
+        if not broadcast.done.wait((timeout_ms + _REPORT_TIME_MS) / 1000):
+            # If the thread comes back, it drops the broadcast instead of sending it late.
+            broadcast.is_abandoned = True
+            raise BusUnavailableException("The communications thread did not report the result of the broadcast.")
+
+        if broadcast.error is not None:
+            raise broadcast.error
+        self._logger.info("Sent broadcast message.")
+
     def _run_loop(self) -> None:
         """The main loop for the background communication thread.
 
@@ -240,17 +415,100 @@ class ThreadedMaster(Master):
         try:
             self._logger.info("Background communication loop starting")
             self.open()
+            self._last_loop_ms = get_milliseconds()
             self._communications_thread_started_event.set()  # Signal that we are ready
 
             while self._is_running:
-                self._loop()
+                with self._bus_lock:
+                    self._finish_broadcasts()
+                    self._queue_new_broadcasts()
+                    self._loop()
+                    self._finish_broadcasts()
+                self._last_loop_ms = get_milliseconds()
                 time.sleep(0.005)  # Prevent busy-waiting
 
+        except Exception:
+            self._logger.exception("The bus failed. Background communication loop is ending")
         finally:
+            with self._broadcasts_lock:
+                self._is_running = False
+            self._release_callers(BusUnavailableException("The bus stopped."))
             self.close()
             self._communications_thread_started_event.clear()
-            self._is_running = False
             self._logger.info("Background communication loop stopped")
+
+    def _queue_new_broadcasts(self) -> None:
+        """Moves the broadcasts from the calling threads to the output queue."""
+        with self._broadcasts_lock:
+            new_broadcasts, self._new_broadcasts = self._new_broadcasts, []
+
+        for broadcast in new_broadcasts:
+            if broadcast.is_abandoned:
+                continue
+            try:
+                if broadcast.is_priority:
+                    self._preempt()
+                    broadcast.messages = [
+                        self._bus.queue_message(BROADCAST_ADDRESS, broadcast.payload, idle_time_ms=idle_time_ms)
+                        for idle_time_ms in (
+                            LINE_READY_TIME_MS,
+                            *[PRIORITY_BROADCAST_GAP_MS] * (PRIORITY_BROADCAST_COPIES - 1),
+                        )
+                    ]
+                else:
+                    broadcast.messages = [self._bus.queue_message(BROADCAST_ADDRESS, broadcast.payload)]
+            except ValueError as e:
+                broadcast.finish(e)
+                continue
+            self._queued_broadcasts.append(broadcast)
+
+    def _preempt(self) -> None:
+        """Gives up everything that waits for the bus, in favour of a priority broadcast."""
+        self._bus.discard_all_unsent()
+
+        for broadcast in self._queued_broadcasts:
+            if any(message.is_sent for message in broadcast.messages):
+                broadcast.finish()
+            else:
+                broadcast.finish(RequestPreemptedException("A priority broadcast took the place of this broadcast."))
+        self._queued_broadcasts = []
+
+        if self._active_request is not None:
+            self._logger.warning(f"Giving up the request to {self._active_request.dst_address}.")
+            self._fail_active_request(RequestPreemptedException("A priority broadcast took the place of the request."))
+
+    def _finish_broadcasts(self) -> None:
+        """Reports the broadcasts that have left the port, and drops those that are out of time."""
+        for broadcast in list(self._queued_broadcasts):
+            if not all(message.is_sent for message in broadcast.messages):
+                if get_milliseconds() < broadcast.deadline_ms and not broadcast.is_abandoned:
+                    continue
+                self._bus.discard_messages(broadcast.messages)
+
+            self._queued_broadcasts.remove(broadcast)
+            if any(message.is_sent for message in broadcast.messages):
+                broadcast.finish()
+            else:
+                self._logger.error("Broadcast was not sent in time. Dropping it.")
+                broadcast.finish(BroadcastNotSentException("The line was not free in time."))
+
+    def _fail_active_request(self, error: Exception) -> None:
+        """Ends the active request, if there is one, with an error for its caller."""
+        self._active_request = None
+        self._request_error = error
+        self._response_event.set()
+
+    def _release_callers(self, error: Exception) -> None:
+        """Ends everything in progress when the bus stops."""
+        with self._broadcasts_lock:
+            broadcasts = self._queued_broadcasts + self._new_broadcasts
+            self._queued_broadcasts = []
+            self._new_broadcasts = []
+        for broadcast in broadcasts:
+            broadcast.finish(error)
+
+        self._bus.discard_all_unsent()
+        self._fail_active_request(error)
 
     def _handle_response(self, request: Request, message: ReceivedMessage, elapsed_ms: int | None = None) -> None:
         """Handles a valid response received by the background thread.

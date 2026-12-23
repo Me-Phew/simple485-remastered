@@ -18,20 +18,32 @@ Key Components:
     - RequestException: A generic error for failed requests.
     - MaxRetriesExceededException: A specific error raised when a Master fails
       to get a response after all retry attempts.
+    - BusUnavailableException: The bus is not running.
+    - BroadcastNotSentException: A broadcast did not leave the port in time.
+    - RequestPreemptedException: A priority broadcast took the place of a request.
 """
 
-from .exceptions import MaxRetriesExceededException, RequestException
+from .exceptions import (
+    BroadcastNotSentException,
+    BusUnavailableException,
+    MaxRetriesExceededException,
+    RequestException,
+    RequestPreemptedException,
+)
 from .master import Master
 from .models import ReceivedMessage, Request, Response
 from .slave import Slave
 from .threaded_master import ThreadedMaster
 
 __all__ = [
+    "BroadcastNotSentException",
+    "BusUnavailableException",
     "Master",
     "MaxRetriesExceededException",
     "ReceivedMessage",
     "Request",
     "RequestException",
+    "RequestPreemptedException",
     "Response",
     "Slave",
     "ThreadedMaster",
