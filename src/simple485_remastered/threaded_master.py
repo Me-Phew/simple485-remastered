@@ -42,6 +42,10 @@ MAX_LOOP_TIME_MS = 3000
 #: After this many failed writes in a row the bus has failed, even if the port can still be read.
 MAX_FAILED_WRITES = 5
 
+#: The writes must also fail for this long (ms). A port that refuses them at once uses up
+#: MAX_FAILED_WRITES within a few loops, and a short fault of the adapter must not end the bus.
+MIN_WRITE_FAILURE_TIME_MS = 1000
+
 #: Extra time (ms) a caller gives the communications thread to report the result.
 _REPORT_TIME_MS = 500
 
@@ -427,7 +431,10 @@ class ThreadedMaster(Master):
                     self._queue_new_broadcasts()
                     self._loop()
                     self._finish_broadcasts()
-                    if self._bus.get_failed_writes() >= MAX_FAILED_WRITES:
+                    if (
+                        self._bus.get_failed_writes() >= MAX_FAILED_WRITES
+                        and self._bus.get_write_failure_time_ms() >= MIN_WRITE_FAILURE_TIME_MS
+                    ):
                         raise BusUnavailableException("The port does not accept data.")
                 self._last_loop_ms = get_milliseconds()
                 time.sleep(0.005)  # Prevent busy-waiting

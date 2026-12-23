@@ -125,6 +125,7 @@ class Simple485Remastered:
 
         self._is_open: bool = False
         self._failed_writes = 0
+        self._writes_fail_since_ms: int | None = None
         # close() can be called from two threads at once; the GPIO handle may be freed only once.
         self._close_lock = threading.Lock()
 
@@ -145,6 +146,17 @@ class Simple485Remastered:
     def get_failed_writes(self) -> int:
         """Returns how many attempts to transmit have failed since the last successful one."""
         return self._failed_writes
+
+    def get_write_failure_time_ms(self) -> int:
+        """Returns how long (ms) every attempt to transmit has failed, or 0 after a successful one."""
+        if self._writes_fail_since_ms is None:
+            return 0
+        return get_milliseconds() - self._writes_fail_since_ms
+
+    def _count_failed_write(self) -> None:
+        self._failed_writes += 1
+        if self._writes_fail_since_ms is None:
+            self._writes_fail_since_ms = get_milliseconds()
 
     def open(self):
         """Opens the bus."""
@@ -612,11 +624,11 @@ class Simple485Remastered:
 
             time.sleep(transmission_time_s)
         except serial.SerialException as e:
-            self._failed_writes += 1
+            self._count_failed_write()
             self._logger.error(f"Serial communication error: {e}. Message not sent. Will retry later.")
             return False
         except Exception as e:
-            self._failed_writes += 1
+            self._count_failed_write()
             self._logger.error(f"Unexpected error during transmission: {e}. Message not sent. Will retry later.")
             return False
         finally:
@@ -625,6 +637,7 @@ class Simple485Remastered:
 
         # If we reach here, transmission was successful.
         self._failed_writes = 0
+        self._writes_fail_since_ms = None
         self._last_bus_activity = get_milliseconds()
         self._output_messages.pop(0)
         message.is_sent = True
