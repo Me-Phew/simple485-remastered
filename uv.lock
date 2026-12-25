@@ -419,7 +419,7 @@ wheels = [
 [[package]]
 name = "mephew-python-commons"
 version = "1.0.0"
-source = { git = "https://github.com/Me-Phew/mephew-python-commons.git#3a3a634fc99f425f6a67501d5c43a5b38a9e76d0" }
+source = { git = "https://github.com/Me-Phew/mephew-python-commons.git#b34f8645de663cc76178e3d09ceb6476c214aea0" }
 dependencies = [
     { name = "concurrent-log-handler" },
 ]
