@@ -49,6 +49,10 @@ MIN_WRITE_FAILURE_TIME_MS = 1000
 #: Extra time (ms) a caller gives the communications thread to report the result.
 _REPORT_TIME_MS = 500
 
+#: Extra time (ms) for the communications thread when its report of a request is late. When the computer
+#: stood still, the caller can wake up first and find its time used up. A thread that works reports at once.
+_CATCH_UP_TIME_MS = 500
+
 
 @dataclass(eq=False)
 class _Broadcast:
@@ -271,7 +275,9 @@ class ThreadedMaster(Master):
             all_retries_timeout_ms = effective_timeout_ms * (effective_max_retries + 1)
             max_wait_seconds = (all_retries_timeout_ms + _REPORT_TIME_MS) / 1000
 
-            event_was_set = self._response_event.wait(max_wait_seconds)
+            event_was_set = self._response_event.wait(max_wait_seconds) or self._response_event.wait(
+                _CATCH_UP_TIME_MS / 1000
+            )
 
             # --- Process the result after the event is set or times out ---
 
