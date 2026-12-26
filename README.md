@@ -27,7 +27,7 @@ Full credit goes to the original author for the protocol design and initial impl
 - **Clear Master/Slave Architecture:** A simple and powerful model where a Master node initiates requests and Slave nodes respond.
 - **Simple Threaded Interface:** The `ThreadedMaster` class provides a user-friendly, synchronous (blocking) API. It runs all the complex I/O in a background thread, so you can just call a method and get a response.
 - **Automatic Retries and Timeouts:** The master automatically handles unresponsive slaves by retrying requests a configurable number of times before timing out.
-- **Robust Packet Protocol:** Uses a CRC checksum for data integrity and a well-defined packet structure with byte-stuffing to prevent framing errors.
+- **Robust Packet Protocol:** Uses a CRC-16 (CCITT-FALSE) over the addresses, the transaction ID, the length and the payload, and a well-defined packet structure that prevents framing errors. Every node on a bus needs a version with the same checksum: packets from a version with the older one-byte checksum are dropped.
 - **GPIO Transceiver Control:** Built-in support for automatically controlling the `DE/RE` pins on common RS485 transceivers via Raspberry Pi GPIO.
 - **Well-Documented and Tested:** A complete suite of documentation, unit tests, and real-world hardware test scripts.
 

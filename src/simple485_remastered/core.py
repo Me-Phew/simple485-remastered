@@ -11,6 +11,7 @@ from .models import OutgoingMessage, ReceivedMessage, ReceivingMessage
 from .protocol import (
     BITS_PER_BYTE,
     BROADCAST_ADDRESS,
+    CRC_START,
     FIRST_NODE_ADDRESS,
     INTER_BYTE_TIMEOUT_MS,
     LAST_NODE_ADDRESS,
@@ -21,6 +22,7 @@ from .protocol import (
     ControlSequence,
     ReceiverState,
     is_valid_node_address,
+    update_crc,
 )
 from .utils import get_milliseconds, logger_factory, microseconds_to_seconds
 
@@ -348,12 +350,10 @@ class Simple485Remastered:
             + bytes([message_len])
             + ControlSequence.STX
         )
-        # Calculate checksum while encoding the payload
-        crc = self._address ^ dst_address ^ message_len
+        crc = update_crc(CRC_START, bytes([dst_address, self._address, transaction_id, message_len]) + payload)
 
         # Encode the payload using a 4-to-8 bit scheme with an inverted nibble checksum
         for i in range(message_len):
-            crc ^= payload[i]
             # High nibble
             byte = payload[i] & 240
             byte = byte | (~(byte >> 4) & 15)
@@ -364,7 +364,7 @@ class Simple485Remastered:
             text_buffer += bytes([byte])
 
         # Append the packet footer
-        text_buffer += ControlSequence.ETX + bytes([crc]) + ControlSequence.EOT + ControlSequence.LF * 2
+        text_buffer += ControlSequence.ETX + crc.to_bytes(2, "big") + ControlSequence.EOT + ControlSequence.LF * 2
 
         self._logger.debug(f"Queuing message, buffer: {text_buffer.hex()}, dest_address: {dst_address}")
         if idle_time_ms is None:
@@ -458,11 +458,16 @@ class Simple485Remastered:
             case ReceiverState.MESSAGE_LEN_RECEIVED:
                 # Expecting Start of Text (STX).
                 if byte == ControlSequence.STX:
-                    # Initialize CRC calculation.
-                    self._receiving_message.crc = (
-                        self._receiving_message.dst_address
-                        ^ self._receiving_message.src_address
-                        ^ self._receiving_message.length
+                    self._receiving_message.crc = update_crc(
+                        CRC_START,
+                        bytes(
+                            [
+                                self._receiving_message.dst_address,
+                                self._receiving_message.src_address,
+                                self._receiving_message.transaction_id,
+                                self._receiving_message.length,
+                            ]
+                        ),
                     )
                     self._receiver_state = ReceiverState.STX_RECEIVED
                 else:
@@ -488,8 +493,9 @@ class Simple485Remastered:
                         # Combine with low nibble to reconstruct the original byte.
                         self._receiving_message.is_first_nibble = True
                         self._receiving_message.incoming |= byte[0] & 15
-                        self._receiving_message.payload_buffer += bytes([self._receiving_message.incoming])
-                        self._receiving_message.crc ^= self._receiving_message.incoming
+                        decoded_byte = bytes([self._receiving_message.incoming])
+                        self._receiving_message.payload_buffer += decoded_byte
+                        self._receiving_message.crc = update_crc(self._receiving_message.crc, decoded_byte)
                     return  # Continue to next byte in payload
 
                 # Check for the end of the payload.
@@ -510,8 +516,14 @@ class Simple485Remastered:
                 self._receiving_message = None
 
             case ReceiverState.ETX_RECEIVED:
-                # Expecting the CRC byte.
-                if byte[0] == self._receiving_message.crc:
+                # Expecting the high byte of the CRC. It is not compared yet: after a wrong one the receiver
+                # would wait for a new packet, and take a low byte of 0x01 for its start.
+                self._receiving_message.received_crc_high = byte[0]
+                self._receiver_state = ReceiverState.CRC_HIGH_RECEIVED
+
+            case ReceiverState.CRC_HIGH_RECEIVED:
+                # Expecting the low byte of the CRC.
+                if (self._receiving_message.received_crc_high << 8 | byte[0]) == self._receiving_message.crc:
                     self._receiver_state = ReceiverState.CRC_OK
                 else:
                     # Reset to IDLE because the message itself is corrupted.
