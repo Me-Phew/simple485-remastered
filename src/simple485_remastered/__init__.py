@@ -21,12 +21,14 @@ Key Components:
     - BusUnavailableException: The bus is not running.
     - BroadcastNotSentException: A broadcast did not leave the port in time.
     - RequestPreemptedException: A priority broadcast took the place of a request.
+    - PreemptedByPriorityRequestException: The same, for a priority request.
 """
 
 from .exceptions import (
     BroadcastNotSentException,
     BusUnavailableException,
     MaxRetriesExceededException,
+    PreemptedByPriorityRequestException,
     RequestException,
     RequestPreemptedException,
 )
@@ -40,6 +42,7 @@ __all__ = [
     "BusUnavailableException",
     "Master",
     "MaxRetriesExceededException",
+    "PreemptedByPriorityRequestException",
     "ReceivedMessage",
     "Request",
     "RequestException",

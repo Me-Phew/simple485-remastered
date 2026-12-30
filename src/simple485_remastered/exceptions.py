@@ -75,3 +75,18 @@ class RequestPreemptedException(Exception):
     """
 
     pass
+
+
+class PreemptedByPriorityRequestException(RequestPreemptedException):
+    """Raised when a priority request to one slave took the place of a request or a broadcast.
+
+    It says nothing about the slave of the preempted request: that one may be silent, slow or fine.
+
+    Attributes:
+        was_sent (bool): True if the message has been on the line, so it may have reached its slave.
+            False if it certainly has not.
+    """
+
+    def __init__(self, message: str, *, was_sent: bool):
+        self.was_sent = was_sent
+        super().__init__(message)
