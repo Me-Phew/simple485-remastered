@@ -6,6 +6,7 @@ framing, and the states for the receiver's parsing state machine. It is a key
 reference for understanding the low-level mechanics of the data exchange.
 """
 
+import binascii
 from enum import IntEnum
 
 from .utils import ByteEnum
@@ -51,6 +52,9 @@ MASTER_ADDRESS = FIRST_NODE_ADDRESS
 #: The reserved address for sending a message to all Slave nodes simultaneously.
 BROADCAST_ADDRESS = 255
 
+#: The CRC of a packet before its first byte. See :func:`update_crc`.
+CRC_START = 0xFFFF
+
 #: The last valid address for a Slave node.
 LAST_NODE_ADDRESS = BROADCAST_ADDRESS - 1
 
@@ -92,10 +96,28 @@ class ReceiverState(IntEnum):
     MESSAGE_LEN_RECEIVED = 5
     #: STX received, waiting for payload bytes or ETX.
     STX_RECEIVED = 6
-    #: ETX received, waiting for the CRC byte.
+    #: ETX received, waiting for the high byte of the CRC.
     ETX_RECEIVED = 7
-    #: CRC byte received, and it matches the calculated CRC, waiting for EOT.
-    CRC_OK = 8
+    #: High byte of the CRC received, waiting for the low byte.
+    CRC_HIGH_RECEIVED = 8
+    #: Both bytes of the CRC received, and they match the calculated CRC, waiting for EOT.
+    CRC_OK = 9
+
+
+def update_crc(crc: int, data: bytes) -> int:
+    """Continues a CRC-16/CCITT-FALSE (polynomial 0x1021, not reflected, no final XOR) with more data.
+
+    The CRC of a packet starts with CRC_START and covers the destination address, the source
+    address, the transaction ID, the length and the payload before it is encoded.
+
+    Args:
+        crc (int): CRC_START or the CRC of the data so far.
+        data (bytes): The next bytes.
+
+    Returns:
+        int: The CRC of all the data, from 0 to 0xFFFF.
+    """
+    return binascii.crc_hqx(data, crc)
 
 
 def is_valid_node_address(address: int) -> bool:
