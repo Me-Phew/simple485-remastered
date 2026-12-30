@@ -377,13 +377,20 @@ class Simple485Remastered:
         self._output_messages.append(message)
         return message
 
-    def discard_unsent(self, dst_address: int, transaction_id: int) -> None:
-        """Removes the packets of one request that are still waiting in the output queue."""
-        self._output_messages = [
+    def discard_unsent(self, dst_address: int, transaction_id: int) -> bool:
+        """Removes the packets of one request that are still waiting in the output queue.
+
+        Returns:
+            bool: True if there was such a packet, so the request has not reached the line.
+        """
+        kept_messages = [
             message
             for message in self._output_messages
             if (message.dst_address, message.transaction_id) != (dst_address, transaction_id)
         ]
+        has_discarded = len(kept_messages) < len(self._output_messages)
+        self._output_messages = kept_messages
+        return has_discarded
 
     def discard_messages(self, messages: Collection[OutgoingMessage]) -> None:
         """Removes the given packets from the output queue."""

@@ -113,6 +113,7 @@ The library's public API is focused on a few key components:
 - **`RequestException`**: The primary exception to catch for handling failed requests, such as timeouts or invalid responses.
 - **`ThreadedMaster.send_broadcast()`**: Returns after the message has left the port. Raises `BroadcastNotSentException` when the line was not free in time.
 - **`ThreadedMaster.send_priority_broadcast()`**: For an emergency stop. It gives up the active request, empties the output queue, rejects the commands that already wait (`RequestPreemptedException`) and sends the message three times, so the slaves must accept repeated copies.
+- **`ThreadedMaster.send_priority_request()`**: Like `send_request()`, but ahead of the other requests, for example to stop one device. A request to a silent slave is given up with `PreemptedByPriorityRequestException`, a slave that is just answering may finish. Requests to the same slave and broadcasts that already wait get the same exception, requests to other slaves go out afterwards. A priority broadcast goes ahead of it.
 - **`ThreadedMaster.is_bus_running()`**: `False` when the communications thread has ended or is stuck, or the port is closed. Sending then raises `BusUnavailableException` at once. The master does not reopen the port: restart the process, or create a new master.
 - **A computer that stands still**: a request whose time ran out in the meantime ends as unanswered, not with `BusUnavailableException`. A communications thread that hangs is reported at the latest 1 s after the timeout of the request and its retries.
 
